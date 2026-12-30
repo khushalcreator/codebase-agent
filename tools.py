@@ -3,13 +3,15 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 from git import GitCommandError, InvalidGitRepositoryError, NoSuchPathError, Repo
 
 GITHUB_URL_PATTERN = re.compile(
-    r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
 )
 
@@ -25,6 +27,35 @@ IGNORED_DIRS = {
     ".pytest_cache",
 }
 
+IGNORED_FILE_NAMES = {
+    ".env",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials.json",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+}
+
+IGNORED_FILE_PREFIXES = (
+    ".env.",
+    "service-account",
+)
+
+IGNORED_FILE_SUFFIXES = (
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+)
+
 TOOL_NAMES = [
     "list_files",
     "read_file",
@@ -32,46 +63,135 @@ TOOL_NAMES = [
     "git_status_and_diff",
 ]
 
+MAX_CACHED_REPOS = 10
+GREP_TIMEOUT_SECONDS = 3.0
+GREP_MAX_QUERY_CHARS = 200
+GREP_MAX_LINE_CHARS = 2000
+
+_CLONE_LOCKS_GUARD = threading.Lock()
+_CLONE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_clone_lock(key: str) -> threading.Lock:
+    with _CLONE_LOCKS_GUARD:
+        lock = _CLONE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _CLONE_LOCKS[key] = lock
+        return lock
+
+
+def _is_sensitive_file(path: Path) -> bool:
+    name = path.name.lower()
+    if name in IGNORED_FILE_NAMES:
+        return True
+    if any(name.startswith(prefix) for prefix in IGNORED_FILE_PREFIXES):
+        return True
+    if any(name.endswith(suffix) for suffix in IGNORED_FILE_SUFFIXES):
+        return True
+    return False
+
+
+def _filter_diff_sections(diff_text: str) -> str:
+    if not diff_text.strip():
+        return ""
+    sections = re.split(r"(?=^diff --git )", diff_text, flags=re.MULTILINE)
+    safe_sections: list[str] = []
+    for section in sections:
+        if not section.strip():
+            continue
+        header = section.splitlines()[0]
+        header_match = re.match(r"^diff --git a/(.+?) b/(.+?)$", header)
+        if header_match:
+            path_a = Path(header_match.group(1))
+            path_b = Path(header_match.group(2))
+            if _is_sensitive_file(path_a) or _is_sensitive_file(path_b):
+                safe_sections.append(f"diff --git a/{header_match.group(1)} b/{header_match.group(2)}\n[redacted sensitive file diff]\n")
+                continue
+        safe_sections.append(section)
+    return "".join(safe_sections)
+
+
+def _prune_clone_cache(cache_root: Path) -> None:
+    if not cache_root.exists():
+        return
+    entries = [item for item in cache_root.iterdir() if item.is_dir()]
+    if len(entries) <= MAX_CACHED_REPOS:
+        return
+    entries.sort(key=lambda item: item.stat().st_mtime)
+    excess = len(entries) - MAX_CACHED_REPOS
+    for old_dir in entries[:excess]:
+        shutil.rmtree(old_dir, ignore_errors=True)
+
 
 def _clone_github_repo(url: str) -> Path:
     match = GITHUB_URL_PATTERN.match(url.strip())
     if not match:
-        raise ValueError(f"Invalid GitHub repository URL: {url}")
+        raise ValueError("Invalid GitHub repository URL. Use https://github.com/owner/repo.git")
 
     owner, repo_name = match.group(1), match.group(2)
+    if ".." in owner or ".." in repo_name or owner.startswith(".") or repo_name.startswith("."):
+        raise ValueError("Invalid GitHub repository owner or name.")
+
     normalized_url = f"https://github.com/{owner}/{repo_name}.git"
     digest = hashlib.sha256(normalized_url.lower().encode("utf-8")).hexdigest()[:10]
     cache_root = Path(tempfile.gettempdir()) / "codebase-agent-clones"
     cache_root.mkdir(parents=True, exist_ok=True)
     target_dir = cache_root / f"{owner}-{repo_name}-{digest}"
 
-    if target_dir.exists() and is_git_repository(target_dir):
-        return target_dir.resolve()
+    lock = _get_clone_lock(digest)
+    with lock:
+        if target_dir.exists() and is_git_repository(target_dir):
+            return target_dir.resolve()
 
-    if target_dir.exists():
-        shutil.rmtree(target_dir, ignore_errors=True)
+        if target_dir.exists():
+            shutil.rmtree(target_dir, ignore_errors=True)
 
-    git_env = os.environ.copy()
-    git_env["GIT_TERMINAL_PROMPT"] = "0"
-    git_env["GCM_INTERACTIVE"] = "never"
+        _prune_clone_cache(cache_root)
 
-    try:
-        Repo.clone_from(normalized_url, target_dir, depth=1, env=git_env)
-    except GitCommandError as exc:
-        raise ValueError(f"Failed to clone GitHub repository: {exc}") from exc
+        git_env = os.environ.copy()
+        git_env["GIT_TERMINAL_PROMPT"] = "0"
+        git_env["GCM_INTERACTIVE"] = "never"
+
+        try:
+            Repo.clone_from(normalized_url, target_dir, depth=1, env=git_env)
+        except GitCommandError as exc:
+            raise ValueError(f"Failed to clone GitHub repository: {exc}") from exc
 
     return target_dir.resolve()
+
+
+def _parse_allowed_roots() -> list[Path]:
+    raw = os.getenv("ALLOWED_REPO_ROOTS", "").strip()
+    if not raw:
+        return []
+    roots: list[Path] = []
+    for item in raw.split(os.pathsep):
+        cleaned = item.strip()
+        if cleaned:
+            roots.append(Path(cleaned).expanduser().resolve())
+    return roots
 
 
 def resolve_repo_root(repo_path: str) -> Path:
     cleaned = (repo_path or "").strip()
     if GITHUB_URL_PATTERN.match(cleaned):
         return _clone_github_repo(cleaned)
+    if cleaned.lower().startswith("http://github.com/"):
+        raise ValueError("Only HTTPS GitHub repository URLs are permitted.")
+
     root = Path(cleaned).expanduser().resolve()
     if not root.exists():
         raise ValueError(f"Repository path does not exist: {repo_path}")
     if not root.is_dir():
         raise ValueError(f"Repository path is not a directory: {repo_path}")
+
+    allowed_roots = _parse_allowed_roots()
+    if allowed_roots:
+        in_allowed = any(root == base or base in root.parents for base in allowed_roots)
+        if not in_allowed:
+            raise ValueError("Repository path is outside ALLOWED_REPO_ROOTS.")
+
     return root
 
 
@@ -83,6 +203,8 @@ def _resolve_safe_path(repo_root: Path, relative_path: str) -> Path:
     for part in candidate.relative_to(repo_root).parts:
         if part in IGNORED_DIRS:
             raise ValueError(f"Access to ignored directory is blocked: {part}")
+    if candidate != repo_root and _is_sensitive_file(candidate):
+        raise ValueError(f"Access to sensitive file is blocked: {candidate.name}")
     return candidate
 
 
@@ -94,8 +216,8 @@ def count_repo_files(repo_root: Path) -> int:
     total = 0
     for current, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = [name for name in dirnames if name not in IGNORED_DIRS]
-        total += len(filenames)
-        _ = current
+        current_path = Path(current)
+        total += sum(1 for name in filenames if not _is_sensitive_file(current_path / name))
     return total
 
 
@@ -136,7 +258,12 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
                 )
             except OSError:
                 return
-            visible = [item for item in entries if item.name not in IGNORED_DIRS]
+            visible = [
+                item
+                for item in entries
+                if item.name not in IGNORED_DIRS
+                and (item.is_dir() or not _is_sensitive_file(item))
+            ]
             for index, entry in enumerate(visible):
                 if len(lines) >= 300:
                     lines.append(f"{prefix}... (truncated at 300 entries)")
@@ -187,30 +314,37 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
         return header + "\n" + "\n".join(numbered)
 
     def grep_symbol(query: str, file_extension: str = "") -> str:
-        """Case-insensitive regex or substring search returning file paths, line numbers, and snippets."""
+        """Case-insensitive literal substring search returning file paths, line numbers, and snippets."""
         needle = (query or "").strip()
         if not needle:
             return "Error: Search query must not be empty."
+        if len(needle) > GREP_MAX_QUERY_CHARS:
+            return f"Error: Search query exceeds {GREP_MAX_QUERY_CHARS} characters."
 
+        needle_lower = needle.lower()
         ext_filter = file_extension.strip().lower()
         if ext_filter and not ext_filter.startswith("."):
             ext_filter = "." + ext_filter
 
-        try:
-            pattern = re.compile(needle, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(needle), re.IGNORECASE)
-
         matches: list[str] = []
         max_matches = 60
+        deadline = time.monotonic() + GREP_TIMEOUT_SECONDS
 
         for current, dirnames, filenames in os.walk(root):
+            if time.monotonic() > deadline:
+                matches.append("... (search stopped: time limit reached)")
+                break
             dirnames[:] = sorted(name for name in dirnames if name not in IGNORED_DIRS)
             current_path = Path(current)
             for filename in sorted(filenames):
+                if time.monotonic() > deadline:
+                    matches.append("... (search stopped: time limit reached)")
+                    return "\n".join(matches)
                 if ext_filter and not filename.lower().endswith(ext_filter):
                     continue
                 file_path = current_path / filename
+                if _is_sensitive_file(file_path):
+                    continue
                 try:
                     if file_path.stat().st_size > 2_000_000:
                         continue
@@ -224,7 +358,9 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
 
                 rel_path = file_path.relative_to(root).as_posix()
                 for line_no, line in enumerate(text.splitlines(), start=1):
-                    if pattern.search(line):
+                    if len(line) > GREP_MAX_LINE_CHARS:
+                        continue
+                    if needle_lower in line.lower():
                         snippet = line.strip()
                         if len(snippet) > 180:
                             snippet = snippet[:177] + "..."
@@ -256,8 +392,8 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
         try:
             status_output = repo.git.status(short=True).strip()
             sections.append("Status:\n" + (status_output or "Clean working tree"))
-        except Exception as exc:
-            sections.append(f"Status error: {exc}")
+        except Exception:
+            sections.append("Status: unavailable")
 
         try:
             commits = list(repo.iter_commits(max_count=5))
@@ -270,8 +406,8 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
             sections.append("Recent commits: unavailable")
 
         try:
-            unstaged = repo.git.diff()
-            staged = repo.git.diff("--cached")
+            unstaged = _filter_diff_sections(repo.git.diff())
+            staged = _filter_diff_sections(repo.git.diff("--cached"))
             diff_parts: list[str] = []
             if unstaged.strip():
                 diff_parts.append("Unstaged diff:\n" + unstaged)
@@ -281,8 +417,8 @@ def build_repo_tools(repo_root: Path) -> list[Callable[..., str]]:
                 sections.append("\n\n".join(diff_parts))
             else:
                 sections.append("Diff: no uncommitted changes")
-        except Exception as exc:
-            sections.append(f"Diff error: {exc}")
+        except Exception:
+            sections.append("Diff: unavailable")
 
         combined = "\n\n".join(sections)
         if len(combined) > limit:

@@ -31,7 +31,7 @@ class ConfigResponse(BaseModel):
 
 
 class InspectRequest(BaseModel):
-    repo_path: str = Field(min_length=1)
+    repo_path: str = Field(min_length=1, max_length=500)
 
 
 class InspectResponse(BaseModel):
@@ -41,6 +41,6 @@ class InspectResponse(BaseModel):
 
 
 class AskRequest(BaseModel):
-    repo_path: str = Field(min_length=1)
-    query: str = Field(min_length=1)
-    max_steps: int = Field(default=6, ge=1, le=20)
+    repo_path: str = Field(min_length=1, max_length=500)
+    query: str = Field(min_length=1, max_length=2000)
+    max_steps: int = Field(default=6, ge=1, le=10)
