@@ -1,3 +1,116 @@
+<a id="top"></a>
+
+<div align="center">
+
+# Codebase Agent
+
+### Autonomous, Read-Only AI Inspector with Exact `file:line` Citations
+
+*Inspect any local repository or public GitHub URL, trace architecture, and diagnose bugs through live tool execution—zero mock data, zero simulated traces.*
+
+<br />
+
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=0B1220)](https://react.dev/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Material UI](https://img.shields.io/badge/MUI-v6%20Material%203-007FFF?style=for-the-badge&logo=mui&logoColor=white)](https://mui.com/)
+[![Google GenAI](https://img.shields.io/badge/Google%20GenAI-SDK-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
+
+<br />
+
+[**Architecture**](#architecture-overview) · [**Features**](#core-features) · [**Tools**](#built-in-read-only-tools) · [**Quick Start**](#setup-instructions) · [**Usage**](#usage) · [**Config**](#configuration-reference) · [**Troubleshooting**](#troubleshooting)
+
+</div>
+
+---
+
+> [!IMPORTANT]
+> **100% Grounded & Read-Only:** Every answer produced by Codebase Agent comes from live tool execution inside a strict read-only sandbox. No files are modified, no arbitrary commands are executed, and no mock traces exist anywhere in the codebase.
+
+---
+
+## 📑 Contents
+
+Jump directly to any section:
+
+| | Section | What You'll Find |
+| :---: | :--- | :--- |
+| **01** | [Architecture Overview](#architecture-overview) | System architecture diagram & `Observe -> Think -> Act` lifecycle |
+| **02** | [Core Features](#core-features) | Autonomous loop, citations, live observability & dual interfaces |
+| **03** | [Built-in Read-Only Tools](#built-in-read-only-tools) | Complete reference of `tools.py` function declarations |
+| **04** | [Security & Sandboxing](#security--sandboxing) | Path traversal guards & automatic directory exclusions |
+| **05** | [Tech Stack](#tech-stack) | Backend, AI SDK, Git inspection & frontend technologies |
+| **06** | [Project Structure](#project-structure) | Annotated repository directory tree |
+| **07** | [Prerequisites](#prerequisites) | Required runtimes & credentials |
+| **08** | [Setup Instructions](#setup-instructions) | Step-by-step installation for Windows, macOS & Linux |
+| **09** | [Usage](#usage) | Rich CLI & full-stack React + FastAPI web dashboard guides |
+| **10** | [Configuration Reference](#configuration-reference) | Environment variables & CLI flags |
+| **11** | [Response & Trace Schema](#response--trace-schema) | Pydantic v2 `AgentResponse` contract |
+| **12** | [Troubleshooting](#troubleshooting) | Quick fixes for common setup and runtime issues |
+
+---
+
+<a id="architecture-overview"></a>
+
+## 🏗 Architecture Overview
+
+The backend runs a deterministic **`Observe -> Think -> Act`** loop powered by native `google-genai` function calling, constrained by a strict read-only sandbox and a configurable `max_steps` safety guard.
+
+```text
++-----------------------------------------------------------------------+
+|                              CLIENT LAYER                             |
+|                                                                       |
+|   +-----------------------+         +-----------------------------+   |
+|   |  Rich CLI (main.py)   |         |  React 18 + Vite 6 + MUI v6 |   |
+|   |  Live Trace Table     |         |  TopBar | RepoBar           |   |
+|   |                       |         |  AnswerPanel | TracePanel   |   |
+|   +-----------+-----------+         +--------------+--------------+   |
++---------------|------------------------------------|------------------+
+                |                                    | HTTP / REST
+                |                                    v
+                |                     +-----------------------------+
+                |                     |  FastAPI Server (api.py)    |
+                |                     |  Port 8000                  |
+                |                     +--------------+--------------+
+                |                                    |
+                +------------------+-----------------+
+                                   v
++-----------------------------------------------------------------------+
+|                    AUTONOMOUS AGENT ENGINE (agent.py)                 |
+|                                                                       |
+|   +-------------------------------+     +-------------------------+   |
+|   |  Observe -> Think -> Act Loop | <-> |  Google GenAI SDK       |   |
+|   |  max_steps guard (default: 6) |     |  gemini-3.5-flash-lite  |   |
+|   +---------------+---------------+     +-------------------------+   |
++-------------------|---------------------------------------------------+
+                    | Tool Call & Observation
+                    v
++-----------------------------------------------------------------------+
+|                  READ-ONLY REPOSITORY SANDBOX (tools.py)              |
+|                                                                       |
+|   Path Traversal Guard: blocks escapes outside repo_root              |
+|   Ignore Filter: skips .git, node_modules, .venv, __pycache__         |
+|                                                                       |
+|   +------------+  +-----------+  +-------------+  +---------------+   |
+|   | list_files |  | read_file |  | grep_symbol |  | git_status_   |   |
+|   |            |  | (lines #) |  | (regex)     |  | and_diff      |   |
+|   +------------+  +-----------+  +-------------+  +---------------+   |
++-----------------------------------+-----------------------------------+
+                                    | Read-Only Access
+                                    v
+                    +-------------------------------+
+                    |       Target Repository       |
+                    |   Local Folder / GitHub URL   |
+                    +-------------------------------+
+                                    |
+                                    v
+                    +-------------------------------+
+                    |   AgentResponse (schemas.py)  |
+                    |   - Grounded Markdown Answer  |
+                    |   - Exact file:line Citations |
+                    |   - Trace + Tokens + Latency  |
+                    +-------------------------------+
 ```
 
 ### Execution Lifecycle
@@ -129,7 +242,7 @@ codebase-agent/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/khushalcreator/codebase-agent.git
+git clone [https://github.com/khushalcreator/codebase-agent.git](https://github.com/khushalcreator/codebase-agent.git)
 cd codebase-agent
 ```
 
