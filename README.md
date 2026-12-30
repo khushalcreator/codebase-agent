@@ -1,135 +1,258 @@
-# Codebase Agent
-
-An autonomous, read-only tool-calling AI agent that inspects any local repository folder or public GitHub repository URL to answer architecture questions and diagnose bugs with exact `file_path:line_number` citations.
-
-Built with **Google GenAI SDK (`google-genai`)**, **FastAPI**, **Pydantic v2**, **GitPython**, **Rich**, and a **React + Vite + Material 3 (`@mui/material`)** developer dashboard.
-
-## Architecture Overview
-
-Every answer is grounded in live tool execution against the target repository path. The backend exposes a strict read-only tool sandbox (blocking path traversal outside `repo_root` and skipping `.git`, `node_modules`, `.venv`, and `__pycache__`). No mock data or simulated traces exist anywhere in the frontend.
-
-```mermaid
-flowchart LR
-    U[User Query] --> API[FastAPI / CLI]
-    API --> A[Agent Loop: Observe -> Think -> Act]
-    A --> M[Gemini Model via google-genai]
-    M -->|Function Call| T{Safe Read-Only Tools}
-    T --> T1[list_files]
-    T --> T2[read_file]
-    T --> T3[grep_symbol]
-    T --> T4[git_status_and_diff]
-    T1 & T2 & T3 & T4 -->|Numbered Observation + Latency| A
-    A -->|Max Steps Guard| M
-    M -->|Final Cited Answer| R[AgentResponse: Answer, Citations, Trace, Tokens, Latency]
-    R --> UI[Material 3 Dashboard / Rich CLI]
 ```
 
-## Features
+### Execution Lifecycle
 
-- **Autonomous Tool-Calling Loop**: Native `google-genai` function calling with a configurable `max_steps` guard (default `6`) and full per-step latency and token tracking.
-- **Safe Read-Only Repository Tools**:
-  - `list_files(directory, max_depth)` — directory tree viewer.
-  - `read_file(file_path, start_line, end_line)` — numbered line reader for exact citations.
-  - `grep_symbol(query, file_extension)` — case-insensitive regex/substring search.
-  - `git_status_and_diff(max_chars)` — inspects branch, status, recent commits, and diffs via `gitpython`.
-- **Dual Interfaces**:
-  - **CLI (`main.py`)**: Displays the live tool-call trace table and cited markdown answer in the terminal with `rich`.
-  - **Web Dashboard (`api.py` + `frontend/`)**: Material 3 tonal UI with light/dark mode toggle, repository inspector bar, clickable `file:line` citation badges, and a vertical `Observe -> Think -> Act` execution trace timeline.
+1. **Observe** — Accepts the user query along with a local repository path or public GitHub URL.
+2. **Think** — Sends conversation context and tool declarations to Gemini via native `google-genai` function calling.
+3. **Act** — Executes the requested read-only tool inside the sandbox, measures latency, and feeds numbered output back to the model.
+4. **Guard** — Enforces `max_steps` (default: `6`) to guarantee bounded execution time and predictable token usage.
+5. **Synthesize** — Returns a validated `AgentResponse` with grounded Markdown, exact `file:line` citations, full step trace, tokens, and total latency.
 
-## Tech Stack
+<p align="right"><a href="#top">↑ Back to top</a></p>
 
-- **Backend**: Python 3.11+, `google-genai`, `pydantic` (v2), `gitpython`, `fastapi`, `uvicorn`, `rich`, `python-dotenv`
-- **Default Model**: `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`)
-- **Frontend**: React 18, Vite 6, `@mui/material` v6, `@mui/icons-material`
+---
 
-## Project Structure
+<a id="core-features"></a>
+
+## ✨ Core Features
+
+- **Autonomous Tool-Calling Loop** — Native `google-genai` function calling with a configurable `max_steps` guard (`6` by default).
+- **Exact Line-Level Citations** — Every claim maps to `file_path:line_number` references generated from numbered `read_file` reads.
+- **Full Step-by-Step Observability** — Records every tool call, arguments passed, observation summary, per-step latency, and token count.
+- **Strict Read-Only Sandbox** — Zero file writes, deletions, package installs, or arbitrary shell execution.
+- **Dual Interfaces:**
+  - **Terminal CLI (`main.py`)** — Live tool-call trace table and cited Markdown answer rendered with `rich`.
+  - **Web Dashboard (`api.py` + `frontend/`)** — Material 3 tonal UI with light/dark mode toggle, repository inspector bar, clickable citation badges, and a vertical `Observe -> Think -> Act` execution trace timeline.
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="built-in-read-only-tools"></a>
+
+## 🧰 Built-in Read-Only Tools
+
+All tools are implemented in [`tools.py`](./tools.py) and exposed to Gemini as safe function declarations:
+
+| Tool | Parameters | Purpose |
+| :--- | :--- | :--- |
+| **`list_files`** | `directory`, `max_depth` | Inspects the repository directory tree while skipping ignored folders. |
+| **`read_file`** | `file_path`, `start_line`, `end_line` | Reads a targeted line range with line numbers attached for exact `file:line` citations. |
+| **`grep_symbol`** | `query`, `file_extension` | Performs case-insensitive regex or substring search across repository files. |
+| **`git_status_and_diff`** | `max_chars` | Reads active branch, working tree status, recent commits, and diffs via `gitpython`. |
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="security--sandboxing"></a>
+
+## 🛡 Security & Sandboxing
+
+- **Path Traversal Protection** — Every requested path is resolved and validated to stay strictly inside `repo_root`. Escape attempts (such as `../../`) are blocked.
+- **Automatic Exclusions** — Noise and sensitive directories are skipped automatically during traversal and search:
+  - `.git` · `node_modules` · `.venv` · `__pycache__`
+- **Zero Side Effects** — No write operations, no arbitrary command execution, and no environment mutations are exposed to the model.
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="tech-stack"></a>
+
+## 🛠 Tech Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2 |
+| **AI & Function Calling** | `google-genai` SDK (`gemini-3.5-flash-lite` default) |
+| **Git Inspection** | `gitpython` |
+| **CLI & Config** | `rich`, `python-dotenv` |
+| **Frontend** | React 18, Vite 6, `@mui/material` v6 (Material 3), `@mui/icons-material` |
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="project-structure"></a>
+
+## 📂 Project Structure
 
 ```text
 codebase-agent/
-├── .env.example
-├── .gitignore
-├── requirements.txt
-├── schemas.py
-├── tools.py
-├── agent.py
-├── main.py
-├── api.py
-├── README.md
+├── .env.example              # Environment variable template
+├── .gitignore                # Git ignore rules
+├── requirements.txt          # Python backend dependencies
+├── schemas.py                # Pydantic v2 response, citation & trace schemas
+├── tools.py                  # Sandboxed read-only repository inspection tools
+├── agent.py                  # Autonomous Observe -> Think -> Act loop
+├── main.py                   # Rich CLI entrypoint
+├── api.py                    # FastAPI server entrypoint
+├── README.md                 # Project documentation
 └── frontend/
-    ├── package.json
-    ├── vite.config.js
-    ├── index.html
+    ├── package.json          # Frontend dependencies & scripts
+    ├── vite.config.js        # Vite configuration
+    ├── index.html            # Application HTML shell
     └── src/
-        ├── main.jsx
-        ├── theme.js
-        ├── api.js
-        ├── App.jsx
+        ├── main.jsx          # React entrypoint
+        ├── theme.js          # Material 3 light/dark theme definition
+        ├── api.js            # FastAPI client wrapper
+        ├── App.jsx           # Main dashboard layout & state
         └── components/
-            ├── TopBar.jsx
-            ├── RepoBar.jsx
-            ├── AnswerPanel.jsx
-            └── TracePanel.jsx
+            ├── TopBar.jsx        # Header & light/dark mode toggle
+            ├── RepoBar.jsx       # Local path / GitHub URL inspector bar
+            ├── AnswerPanel.jsx   # Cited Markdown answer & clickable badges
+            └── TracePanel.jsx    # Vertical Observe -> Think -> Act timeline
 ```
 
-## Setup (Windows `cmd.exe`)
+<p align="right"><a href="#top">↑ Back to top</a></p>
 
-1. Copy `.env.example` to `.env` and set your Gemini API key:
+---
 
-```cmd
+<a id="prerequisites"></a>
+
+## ✅ Prerequisites
+
+- **Python** `3.11+`
+- **Node.js** `18+` and `npm` *(for the web dashboard)*
+- **Git** installed and available in your `PATH`
+- A valid **Google Gemini API Key**
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="setup-instructions"></a>
+
+## 🚀 Setup Instructions
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/khushalcreator/codebase-agent.git
 cd codebase-agent
+```
+
+### 2. Configure Environment Variables
+
+**Windows (`cmd.exe`):**
+```cmd
 copy .env.example .env
 ```
 
-Edit `codebase-agent\.env`:
+**macOS / Linux:**
+```bash
+cp .env.example .env
+```
+
+Open `.env` and add your credentials:
 
 ```env
 GEMINI_API_KEY=your_real_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-2. Install Python dependencies:
+### 3. Install Backend Dependencies
 
-```cmd
+```bash
 pip install -r requirements.txt
 ```
 
-3. Install frontend dependencies:
+### 4. Install Frontend Dependencies
 
-```cmd
+```bash
 cd frontend
 npm install
 cd ..
 ```
 
-## Running the CLI
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="usage"></a>
+
+## 💻 Usage
+
+### Option A: Rich CLI (`main.py`)
+
+Run a query directly against any local repository:
 
 ```cmd
-cd codebase-agent
 python main.py --repo "D:\path\to\your-repo" --query "Explain the project architecture"
 ```
 
-Optional step limit:
+Pass `--max-steps` to enable deeper multi-file exploration:
 
 ```cmd
-python main.py --repo "D:\path\to\your-repo" --query "Find where API endpoints are defined" --max-steps 8
+python main.py --repo "D:\path\to\your-repo" --query "Find where API endpoints are defined and trace request handling" --max-steps 8
 ```
 
-## Running the Full-Stack App
+### Option B: Full-Stack Web Dashboard
 
-Open **two** `cmd.exe` terminals.
+Launch the backend and frontend in **two separate terminals**:
 
-Terminal 1 — FastAPI backend (port `8000`):
-
+**Terminal 1 — FastAPI Backend (`http://localhost:8000`):**
 ```cmd
 cd codebase-agent
 uvicorn api:app --reload
 ```
 
-Terminal 2 — React + Vite frontend (port `5173`):
-
+**Terminal 2 — React + Vite Frontend (`http://localhost:5173`):**
 ```cmd
 cd codebase-agent\frontend
 npm run dev
 ```
 
-Open `http://localhost:5173`, enter a local repository path, click **Inspect Repo**, and run a live query.
+> [!TIP]
+> Open **`http://localhost:5173`**, paste a local folder path or public GitHub URL into the **Repo Bar**, click **Inspect Repo**, and watch every tool call stream into the live `Observe -> Think -> Act` trace timeline alongside exact clickable citations.
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="configuration-reference"></a>
+
+## ⚙ Configuration Reference
+
+| Variable / Flag | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| **`GEMINI_API_KEY`** | Env Var | *Required* | Google Gemini API key used by `google-genai`. |
+| **`GEMINI_MODEL`** | Env Var | `gemini-3.5-flash-lite` | Model identifier used for reasoning and tool calling. |
+| **`--repo`** | CLI Flag | *Required* | Absolute path to the target local repository directory. |
+| **`--query`** | CLI Flag | *Required* | Natural language question about the codebase. |
+| **`--max-steps`** | CLI Flag | `6` | Maximum number of `Observe -> Think -> Act` iterations per run. |
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="response--trace-schema"></a>
+
+## 📦 Response & Trace Schema
+
+All responses conform to Pydantic v2 models defined in [`schemas.py`](./schemas.py) (`AgentResponse`):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| **`answer`** | `str` | Grounded Markdown answer explaining architecture or bug diagnosis. |
+| **`citations`** | `list` | Exact `file_path:line_number` references tied to `read_file` observations. |
+| **`trace`** | `list` | Ordered log of every tool call (name, arguments, observation summary, latency). |
+| **`metrics`** | `object` | Total step count, token usage, and end-to-end execution latency. |
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
+---
+
+<a id="troubleshooting"></a>
+
+## 🔧 Troubleshooting
+
+| Symptom | Fix |
+| :--- | :--- |
+| **Missing API Key Error** | Verify `.env` exists in `codebase-agent/` and contains a valid `GEMINI_API_KEY`. |
+| **Frontend Cannot Reach Backend** | Confirm `uvicorn api:app --reload` is running on port `8000` before querying from `http://localhost:5173`. |
+| **Repository Not Found / Path Error** | Use an absolute path (e.g., `D:\projects\my-repo`) and wrap paths with spaces in double quotes. |
+| **Answer Stops Early** | Increase `--max-steps` (e.g., `8` or `10`) for larger repositories requiring deeper cross-file tracing. |
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
